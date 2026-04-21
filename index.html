@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Seismic Network Monitor</title>
+<style>
+:root {
+  --bg: #0a0a0e;
+  --bg-panel: #0f0f14;
+  --border: #1a1a22;
+  --fg: #9a9aaa;
+  --fg-bright: #c8c8d8;
+  --fg-dim: #555566;
+  --green: #22cc66;
+  --amber: #ddaa22;
+  --red: #cc3344;
+  --teal: #22aaaa;
+  --text-sm: 0.75rem;
+  --text-base: 0.875rem;
+  --text-lg: 1rem;
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: 'SF Mono', 'JetBrains Mono', 'Consolas', monospace;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* Status LED pulse animations */
+@keyframes led-green { 0%,100%{opacity:1;box-shadow:0 0 3px var(--green)} 50%{opacity:.6;box-shadow:0 0 1px var(--green)} }
+@keyframes led-amber { 0%,100%{opacity:1;box-shadow:0 0 3px var(--amber)} 50%{opacity:.5;box-shadow:0 0 1px var(--amber)} }
+@keyframes led-red { 0%,100%{opacity:1;box-shadow:0 0 4px var(--red)} 30%{opacity:.3} 70%{opacity:1;box-shadow:0 0 8px var(--red)} }
+@keyframes cursor-blink { 0%,100%{opacity:1} 50%{opacity:0} }
+@keyframes pulse-alert { 0%,100%{opacity:1;box-shadow:0 0 8px rgba(204,51,68,.2)} 50%{opacity:.5;box-shadow:0 0 2px rgba(204,51,68,.1)} }
+@keyframes breathe { 0%,100%{box-shadow:0 0 3px rgba(34,204,102,.1)} 50%{box-shadow:0 0 8px rgba(34,204,102,.2)} }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+.led {
+  display: inline-block;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.led-green { background: var(--green); animation: led-green 2.5s ease-in-out infinite; }
+.led-amber { background: var(--amber); animation: led-amber 1.5s ease-in-out infinite; }
+.led-red   { background: var(--red);   animation: led-red 0.6s ease-in-out infinite; }
+
+.header {
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-sm) var(--space-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+.header-left { display: flex; align-items: center; gap: var(--space-sm); }
+.header h1 { font-size: var(--text-lg); color: var(--fg-bright); font-weight: 600; letter-spacing: 0.05em; }
+.header-status { display: flex; align-items: center; gap: var(--space-xs); font-size: var(--text-sm); }
+.header-clock { color: var(--teal); font-variant-numeric: tabular-nums; }
+.header-clock::after { content: '█'; animation: cursor-blink 1s step-end infinite; margin-left: 2px; color: var(--teal); }
+
+.alert-overlay {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+  background: rgba(204,51,68,0.08);
+  border-bottom: 2px solid var(--red);
+  padding: var(--space-sm) var(--space-md);
+  display: none;
+  animation: pulse-alert 0.8s ease-in-out infinite;
+}
+.alert-overlay.active { display: block; }
+.alert-overlay .alert-text { color: var(--red); font-weight: 600; text-align: center; }
+
+.main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* Control bar */
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  align-items: center;
+}
+.control-group { display: flex; flex-direction: column; gap: 2px; }
+.control-group label { font-size: 0.65rem; color: var(--fg-dim); text-transform: uppercase; letter-spacing: 0.1em; }
+.control-row { display: flex; align-items: center; gap: var(--space-sm); }
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 44px;
+  background: transparent;
+  cursor: pointer;
+  width: 120px;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 2px; background: var(--border); border-radius: 1px;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px; height: 28px; border-radius: 50%;
+  background: var(--fg); margin-top: -13px;
+  border: 2px solid var(--bg);
+}
+input[type="range"]::-moz-range-track { height: 2px; background: var(--border); border: none; }
+input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: var(--fg); border: 2px solid var(--bg); }
+
+.btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  padding: 8px 16px;
+  border-radius: 4px;
+  cursor: pointer;
+  min-height: 44px;
+  transition: border-color 0.2s, color 0.2s;
+  touch-action: manipulation;
+}
+.btn:hover, .btn.active { border-color: var(--teal); color: var(--fg-bright); }
+.btn:active { background: rgba(34,170,170,0.1); }
+
+.btn-event {
+  border-color: var(--red);
+  color: var(--red);
+}
+.btn-event:hover { background: rgba(204,51,68,0.1); }
+
+.val { color: var(--fg-bright); font-variant-numeric: tabular-nums; min-width: 40px; }
+
+/* Station panels */
+.stations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.station-panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: var(--space-sm) var(--space-md);
+  position: relative;
+}
+.station-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-xs);
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+.station-name { font-size: var(--text-base); color: var(--fg-bright); font-weight: 600; }
+.station-meta { display: flex; gap: var(--space-md); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.station-meta span { color: var(--fg-dim); }
+.station-meta .val { color: var(--fg); }
+
+.waveform { width: 100%; height: 100px; display: block; }
+
+@media (max-width: 640px) {
+  .waveform { height: 70px; }
+  .controls { gap: var(--space-sm); padding: var(--space-sm); }
+  .main { padding: var(--space-sm); gap: var(--space-sm); }
+  input[type="range"] { width: 80px; }
+}
+
+/* Magnitude display */
+.magnitude {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: var(--space-md);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: var(--space-md);
+}
+.mag-item { text-align: center; }
+.mag-label { font-size: 0.65rem; color: var(--fg-dim); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: var(--space-xs); }
+.mag-value { font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
+.mag-value.quiet { color: var(--green); }
+.mag-value.active { color: var(--amber); }
+.mag-value.alarm { color: var(--red); animation: pulse-alert 0.8s ease-in-out infinite; border-radius: 4px; padding: 2px 6px; }
+
+/* Event log */
+.event-log {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: var(--space-sm) var(--space-md);
+  max-height: 140px;
+  overflow-y: auto;
+}
+.event-log-header { display: flex; align-items: center; gap: var(--space-xs); margin-bottom: var(--space-xs); }
+.event-log-title { font-size: var(--text-sm); color: var(--fg-bright); font-weight: 600; }
+.event-entry {
+  display: flex;
+  gap: var(--space-md);
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(26,26,34,0.5);
+  font-size: 0.7rem;
+}
+.event-time { color: var(--fg-dim); font-variant-numeric: tabular-nums; min-width: 60px; }
+.event-station { color: var(--teal); min-width: 50px; }
+.event-type { min-width: 30px; }
+.event-type.p-wave { color: var(--green); }
+.event-type.s-wave { color: var(--amber); }
+.event-type.noise { color: var(--fg-dim); }
+.event-mag { font-variant-numeric: tabular-nums; }
+
+/* Footer */
+.footer {
+  text-align: center;
+  padding: var(--space-md);
+  color: var(--fg-dim);
+  font-size: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+</style>
+</head>
+<body>
+
+<div class="alert-overlay" id="alertOverlay">
+  <div class="alert-text" id="alertText">⚠ SEISMIC EVENT DETECTED</div>
+</div>
+
+<header class="header">
+  <div class="header-left">
+    <span class="led led-green"></span>
+    <h1>SEISMIC NET</h1>
+  </div>
+  <div class="header-status">
+    <span class="led led-green" id="netLed"></span>
+    <span id="netStatus">ALL STATIONS NOMINAL</span>
+  </div>
+  <div class="header-clock" id="utcClock">00:00:00</div>
+</header>
+
+<main class="main">
+  <!-- Controls -->
+  <div class="controls">
+    <div class="control-group">
+      <label>Time Scale</label>
+      <div class="control-row">
+        <input type="range" id="timeScale" min="1" max="10" value="5" step="1" aria-label="Time scale">
+        <span class="val" id="timeScaleVal">5x</span>
+      </div>
+    </div>
+    <div class="control-group">
+      <label>Sensitivity</label>
+      <div class="control-row">
+        <input type="range" id="sensitivity" min="1" max="10" value="5" step="1" aria-label="Amplitude sensitivity">
+        <span class="val" id="sensitivityVal">5</span>
+      </div>
+    </div>
+    <div class="control-group">
+      <label>Noise Floor</label>
+      <div class="control-row">
+        <input type="range" id="noiseFloor" min="0" max="8" value="2" step="0.5" aria-label="Noise floor level">
+        <span class="val" id="noiseFloorVal">2</span>
+      </div>
+    </div>
+    <div class="control-group" style="justify-content:flex-end">
+      <label><br></label>
+      <div class="control-row" style="padding-top:0">
+        <button class="btn btn-event" id="triggerBtn" aria-label="Trigger seismic event">TRIGGER EVENT</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Magnitude display -->
+  <div class="magnitude">
+    <div class="mag-item">
+      <div class="mag-label">Current Magnitude</div>
+      <div class="mag-value quiet" id="curMag">0.0</div>
+    </div>
+    <div class="mag-item">
+      <div class="mag-label">Peak (24h)</div>
+      <div class="mag-value" id="peakMag">0.0</div>
+    </div>
+    <div class="mag-item">
+      <div class="mag-label">Events Today</div>
+      <div class="mag-value quiet" id="eventCount">0</div>
+    </div>
+    <div class="mag-item">
+      <div class="mag-label">Network Energy</div>
+      <div class="mag-value quiet" id="netEnergy">LOW</div>
+    </div>
+  </div>
+
+  <!-- Station waveforms -->
+  <div class="stations" id="stations"></div>
+
+  <!-- Event log -->
+  <div class="event-log">
+    <div class="event-log-header">
+      <span class="led led-green" id="logLed"></span>
+      <span class="event-log-title">EVENT LOG</span>
+    </div>
+    <div id="eventEntries"></div>
+  </div>
+</main>
+
+<footer class="footer">
+  SIMULATED SEISMIC NETWORK — FOR DEMONSTRATION ONLY
+</footer>
+
+<script>
+// ─── Station Configuration ───────────────────────────
+const STATIONS = [
+  { id: 'SA01', name: 'Station Anchorage',  lat: 61.22, lon: -149.90, freqs: [0.8, 2.1, 5.3, 9.1], amps: [1.0, 0.45, 0.22, 0.11] },
+  { id: 'SJ07', name: 'Station San Jose',    lat: 37.34, lon: -121.89, freqs: [1.2, 3.0, 7.1, 11.2], amps: [0.8, 0.40, 0.20, 0.09] },
+  { id: 'ST14', name: 'Station Santiago',    lat: -33.45, lon: -70.67, freqs: [0.6, 1.8, 4.2, 8.4], amps: [0.9, 0.50, 0.25, 0.12] },
+];
+
+// ─── State ───────────────────────────────────────────
+let state = {
+  timeScale: 5,
+  sensitivity: 5,
+  noiseFloor: 2,
+  eventsToday: 0,
+  peakMag: 0,
+  currentMag: 0,
+  eventLog: [],
+  // Per station: buffered waveform data
+  stationData: STATIONS.map(() => ({
+    buf: new Float32Array(2048),
+    evActive: false,
+    evPhase: 0,    // 0=idle, 1=P-wave onset, 2=S-wave, 3=decay
+    evTimer: 0,
+    evMag: 0,
+  })),
+};
+
+// ─── Event system ────────────────────────────────────
+function triggerEvent() {
+  const mag = (Math.random() * 3.5 + 0.5).toFixed(1);
+  state.currentMag = parseFloat(mag);
+  if (state.currentMag > state.peakMag) state.peakMag = state.currentMag;
+  state.eventsToday++;
+  updateMagnitudeDisplay();
+
+  STATIONS.forEach((st, i) => {
+    const delay = i * 400 + Math.random() * 300;
+    setTimeout(() => {
+      const sd = state.stationData[i];
+      sd.evActive = true;
+      sd.evPhase = 1;
+      sd.evTimer = 0;
+      sd.evMag = parseFloat(mag) * (0.7 + Math.random() * 0.3);
+    }, delay);
+  });
+
+  const now = new Date();
+  const ts = now.toTimeString().slice(0, 8);
+  const entry = { time: ts, station: SA01, type: 'P-wave', mag: mag };
+  addEventEntry(ts, 'GLOBAL', 'P-wave', mag);
+  setTimeout(() => addEventEntry(ts, 'GLOBAL', 'S-wave', (parseFloat(mag) * 1.3).toFixed(1)), 400);
+
+  // Show alert for M > 2.0
+  if (parseFloat(mag) > 2.0) {
+    const overlay = document.getElementById('alertOverlay');
+    document.getElementById('alertText').textContent = '⚠ SEISMIC EVENT M' + mag + ' DETECTED';
+    overlay.classList.add('active');
+    setTimeout(() => overlay.classList.remove('active'), 3000);
+    document.getElementById('netLed').className = 'led led-red';
+    document.getElementById('netStatus').textContent = 'SEISMIC ACTIVITY';
+    setTimeout(() => {
+      document.getElementById('netLed').className = 'led led-green';
+      document.getElementById('netStatus').textContent = 'ALL STATIONS NOMINAL';
+    }, 6000);
+  }
+}
+
+document.getElementById('triggerBtn').addEventListener('click', triggerEvent);
+
+function addEventEntry(time, station, type, mag) {
+  const container = document.getElementById('eventEntries');
+  const div = document.createElement('div');
+  div.className = 'event-entry';
+  div.innerHTML = `<span class="event-time">${time}</span><span class="event-station">${station}</span><span class="event-type ${type === 'P-wave' ? 'p-wave' : type === 'S-wave' ? 's-wave' : 'noise'}">${type}</span><span class="event-mag">${mag}</span>`;
+  container.insertBefore(div, container.firstChild);
+  if (container.children.length > 30) container.removeChild(container.lastChild);
+}
+
+// ─── Waveform generation ─────────────────────────────
+function generateSample(stationIdx, t) {
+  const st = STATIONS[stationIdx];
+  const sd = state.stationData[stationIdx];
+  let value = 0;
+
+  // Ambient noise (perlin-ish: layered sine)
+  for (let i = 0; i < st.freqs.length; i++) {
+    value += Math.sin(t * st.freqs[i] * 2 + st.phases[i]) * st.amps[i] * state.noiseFloor * 0.2;
+  }
+  // Random jitter
+  value += (Math.sin(t * 47.3) * Math.cos(t * 123.7)) * state.noiseFloor * 0.15;
+
+  // Seismic event overlay
+  if (sd.evActive) {
+    sd.evTimer++;
+    const elapsed = sd.evTimer / 60;
+
+    if (sd.evPhase === 1) {
+      // P-wave: high freq, lower amplitude
+      const amp = Math.min(1, elapsed / 0.3) * sd.evMag * 2;
+      for (let i = 2; i < st.freqs.length; i++) {
+        value += Math.sin(t * st.freqs[i] * 4 + elapsed * 10) * st.amps[i] * amp;
+      }
+      if (elapsed > 1.2) {
+        sd.evPhase = 2;
+        sd.evTimer = 0;
+      }
+      // Log event
+      if (sd.evTimer === 1) {
+        const now = new Date().toTimeString().slice(0, 8);
+        addEventEntry(now, st.id, 'P-wave', sd.evMag.toFixed(1));
+      }
+    } else if (sd.evPhase === 2) {
+      // S-wave: lower freq, higher amplitude
+      const elapsed2 = sd.evTimer / 60;
+      const amp = Math.min(1, elapsed2 / 0.5) * sd.evMag * 3.5;
+      for (let i = 0; i < 2 && i < st.freqs.length; i++) {
+        value += Math.sin(t * st.freqs[i] * 2 + elapsed2 * 5) * st.amps[i] * amp;
+      }
+      if (elapsed2 > 2.5) {
+        sd.evPhase = 3;
+        sd.evTimer = 0;
+      }
+      if (sd.evTimer === 1) {
+        const now = new Date().toTimeString().slice(0, 8);
+        addEventEntry(now, st.id, 'S-wave', (sd.evMag * 1.4).toFixed(1));
+      }
+    } else if (sd.evPhase === 3) {
+      // Decay tail
+      const elapsed3 = sd.evTimer / 60;
+      const decay = Math.exp(-elapsed3 * 0.5);
+      for (let i = 0; i < st.freqs.length; i++) {
+        value += Math.sin(t * st.freqs[i] * 2 + elapsed3 * 2) * st.amps[i] * sd.evMag * decay * 2;
+      }
+      if (elapsed3 > 6) {
+        sd.evActive = false;
+        sd.evPhase = 0;
+        sd.evTimer = 0;
+      }
+    }
+  }
+
+  return value;
+}
+
+// ─── Canvas rendering ────────────────────────────────
+const canvases = [];
+const contexts = [];
+
+function initStations() {
+  const container = document.getElementById('stations');
+  STATIONS.forEach((st, i) => {
+    // Fix: flat array of phases, not nested
+    st.phases = st.freqs.map((_, j) => Math.random() * Math.PI * 2);
+
+    const panel = document.createElement('div');
+    panel.className = 'station-panel';
+    panel.innerHTML = `
+      <div class="station-header">
+        <div>
+          <span class="led led-green" id="led-${st.id}"></span>
+          <span class="station-name">${st.name} (${st.id})</span>
+        </div>
+        <div class="station-meta">
+          <span>LAT <span class="val">${st.lat.toFixed(2)}°</span></span>
+          <span>LON <span class="val">${st.lon.toFixed(2)}°</span></span>
+          <span>RMS <span class="val" id="rms-${st.id}">0.00</span></span>
+        </div>
+      </div>
+      <canvas class="waveform" id="wave-${st.id}" aria-label="Seismograph waveform for ${st.name}"></canvas>
+    `;
+    container.appendChild(panel);
+
+    const canvas = panel.querySelector('canvas');
+    canvases.push(canvas);
+    contexts.push(canvas.getContext('2d'));
+  });
+}
+
+function resizeCanvases() {
+  canvases.forEach(canvas => {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    canvas.getContext('2d').scale(dpr, dpr);
+  });
+}
+
+function drawWaveform(ctx, width, height, buf, stationIdx) {
+  ctx.clearRect(0, 0, width, height);
+
+  const sd = state.stationData[stationIdx];
+  const mid = height / 2;
+
+  // Grid
+  ctx.strokeStyle = 'rgba(26,26,34,0.8)';
+  ctx.lineWidth = 1;
+  for (let y = 0; y < height; y += height / 4) {
+    ctx.beginPath();
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(width, y + 0.5);
+    ctx.stroke();
+  }
+  // Center line
+  ctx.strokeStyle = 'rgba(60,60,80,0.4)';
+  ctx.beginPath();
+  ctx.moveTo(0, mid);
+  ctx.lineTo(width, mid);
+  ctx.stroke();
+
+  // Waveform
+  const color = sd.evActive ? '#dd8822' : '#44aacc';
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+
+  const bufLen = buf.length;
+  const step = Math.max(1, Math.floor(bufLen / width));
+
+  for (let x = 0; x < width; x++) {
+    const idx = (buf.length - width + x) % bufLen;
+    const sample = buf[idx] * state.sensitivity * 0.4;
+    const y = mid - sample * (height * 0.4);
+    if (x === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Glow on active
+  if (sd.evActive) {
+    ctx.strokeStyle = 'rgba(221,136,34,0.12)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    for (let x = 0; x < width; x++) {
+      const sample = buf[(buf.length - width + x) % bufLen] * state.sensitivity * 0.4;
+      const y = mid - sample * (height * 0.4);
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
+
+function updateRMS(stationIdx) {
+  const sd = state.stationData[stationIdx];
+  const buf = sd.buf;
+  let sum = 0;
+  const recent = buf.length > 200 ? 200 : buf.length;
+  for (let i = buf.length - recent; i < buf.length; i++) {
+    sum += buf[i] * buf[i];
+  }
+  const rms = Math.sqrt(sum / recent).toFixed(2);
+  document.getElementById('rms-' + STATIONS[stationIdx].id).textContent = rms;
+
+  // LED color based on activity
+  const led = document.getElementById('led-' + STATIONS[stationIdx].id);
+  if (sd.evActive) {
+    led.className = sd.evPhase === 2 ? 'led led-red' : 'led led-amber';
+  } else {
+    led.className = 'led led-green';
+  }
+}
+
+// ─── Magnitude display ───────────────────────────────
+function updateMagnitudeDisplay() {
+  const magEl = document.getElementById('curMag');
+  const peakEl = document.getElementById('peakMag');
+  const countEl = document.getElementById('eventCount');
+  const energyEl = document.getElementById('netEnergy');
+
+  magEl.textContent = state.currentMag.toFixed(1);
+  magEl.className = 'mag-value ' + (state.currentMag < 1 ? 'quiet' : state.currentMag < 3 ? 'active' : 'alarm');
+
+  peakEl.textContent = state.peakMag.toFixed(1);
+  peakEl.className = 'mag-value ' + (state.peakMag < 2 ? 'quiet' : state.peakMag < 4 ? 'active' : 'alarm');
+
+  countEl.textContent = state.eventsToday;
+  countEl.className = 'mag-value ' + (state.eventsToday < 3 ? 'quiet' : state.eventsToday < 8 ? 'active' : 'alarm');
+
+  const energy = state.currentMag < 0.5 ? 'LOW' : state.currentMag < 2 ? 'ELEVATED' : 'HIGH';
+  energyEl.textContent = energy;
+  energyEl.className = 'mag-value ' + (energy === 'LOW' ? 'quiet' : energy === 'ELEVATED' ? 'active' : 'alarm');
+
+  // Decay current magnitude back to zero
+  setTimeout(() => {
+    if (state.currentMag > 0.1) {
+      state.currentMag *= 0.98;
+      if (state.currentMag < 0.05) state.currentMag = 0;
+      updateMagnitudeDisplay();
+    }
+  }, 2000);
+}
+
+// ─── Controls ────────────────────────────────────────
+document.getElementById('timeScale').addEventListener('input', (e) => {
+  state.timeScale = parseInt(e.target.value);
+  document.getElementById('timeScaleVal').textContent = state.timeScale + 'x';
+});
+
+document.getElementById('sensitivity').addEventListener('input', (e) => {
+  state.sensitivity = parseInt(e.target.value);
+  document.getElementById('sensitivityVal').textContent = state.sensitivity;
+});
+
+document.getElementById('noiseFloor').addEventListener('input', (e) => {
+  state.noiseFloor = parseFloat(e.target.value);
+  document.getElementById('noiseFloorVal').textContent = state.noiseFloor;
+});
+
+// ─── UTC Clock ───────────────────────────────────────
+function updateClock() {
+  const now = new Date();
+  const h = String(now.getUTCHours()).padStart(2, '0');
+  const m = String(now.getUTCMinutes()).padStart(2, '0');
+  const s = String(now.getUTCSeconds()).padStart(2, '0');
+  document.getElementById('utcClock').textContent = h + ':' + m + ':' + s;
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+// ─── Main loop ───────────────────────────────────────
+let frameTime = 0;
+
+function animate() {
+  const t = frameTime * 0.016 * state.timeScale;
+  frameTime++;
+
+  const width = canvases[0]?.getBoundingClientRect().width || 400;
+
+  STATIONS.forEach((st, i) => {
+    const sample = generateSample(i, t);
+
+    // Shift buffer and add new sample
+    const sd = state.stationData[i];
+    // Shift buffer left by 1
+    for (let j = 0; j < sd.buf.length - 1; j++) {
+      sd.buf[j] = sd.buf[j + 1];
+    }
+    sd.buf[sd.buf.length - 1] = sample;
+
+    drawWaveform(contexts[i], width, canvases[i].getBoundingClientRect().height, sd.buf, i);
+
+    if (frameTime % 30 === 0) updateRMS(i);
+  });
+
+  requestAnimationFrame(animate);
+}
+
+// ─── Background seismic events ──────────────────────
+function scheduleBackgroundEvent() {
+  const delay = 30000 + Math.random() * 60000;
+  setTimeout(() => {
+    // Minor event at random station
+    const mag = (Math.random() * 0.8 + 0.2).toFixed(1);
+    const si = Math.floor(Math.random() * STATIONS.length);
+    const sd = state.stationData[si];
+    sd.evActive = true;
+    sd.evPhase = 1;
+    sd.evTimer = 0;
+    sd.evMag = parseFloat(mag);
+    state.eventsToday++;
+    const now = new Date().toTimeString().slice(0, 8);
+    addEventEntry(now, STATIONS[si].id, 'noise', mag);
+    scheduleBackgroundEvent();
+  }, delay);
+}
+
+// ─── Init ────────────────────────────────────────────
+initStations();
+
+// Pre-fill buffers so waveform isn't flat on left edge at startup
+function prefillBuffers() {
+  for (let i = 0; i < STATIONS.length; i++) {
+    const sd = state.stationData[i];
+    for (let j = 0; j < sd.buf.length; j++) {
+      sd.buf[j] = generateSample(i, j * 0.02);
+    }
+  }
+}
+prefillBuffers();
+
+window.addEventListener('load', () => {
+  resizeCanvases();
+  requestAnimationFrame(animate);
+});
+window.addEventListener('resize', resizeCanvases);
+scheduleBackgroundEvent();
+</script>
+</body>
+</html>
